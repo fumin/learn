@@ -152,6 +152,27 @@ func (a *Dense) Transpose(axis []Axis) *Dense {
 	return &Dense{Axis: axis, D: a.D.Transpose(axisIndices...)}
 }
 
+func Trace(a *Dense, systems ...any) *Dense {
+	axes := make([]Axis, 0)
+	indices := make([][2]int, 0)
+	for _, ax := range a.Axis {
+		if i := slices.Index(systems, ax.System); i != -1 {
+			if ax.Braket == Ket {
+				s := systems[i]
+				bra := slices.Index(a.Axis, Axis{System: s, Braket: Bra})
+				ket := slices.Index(a.Axis, Axis{System: s, Braket: Ket})
+				indices = append(indices, [2]int{bra, ket})
+			}
+		} else {
+			axes = append(axes, ax)
+		}
+	}
+
+	b := tensor.Zeros(1)
+	tensor.Contract(b, a.D, indices)
+	return &Dense{Axis: axes, D: b}
+}
+
 func Product(c, a, b *Dense, axes [][2]Axis) *Dense {
 	var aRemoves, bRemoves []int
 	axesIndices := make([][2]int, 0, len(axes))
@@ -282,6 +303,8 @@ func Dot(as ...*Dense) *Dense {
 func A𐌈(as ...*Dense) *Dense {
 	buf0, buf1 := T1([]complex64{0}), T1([]complex64{0})
 
+	as = slices.DeleteFunc(as, func(a *Dense) bool { return a == nil })
+
 	Copy(buf0, as[0])
 	for _, a := range as[1:] {
 		Product(buf1, buf0, a, nil)
@@ -330,6 +353,81 @@ func ToMat(a *Dense) *Dense {
 	buf = buf.Reshape(n, n)
 
 	return &Dense{Axis: []Axis{{System: 0, Braket: Ket}, {System: 0, Braket: Bra}}, D: buf}
+}
+
+func FromMat(s [][]complex64) *Dense {
+	m := T2(s)
+
+	// Compute n, the number of particles.
+	n, exp2n := 0, m.D.Shape()[0]>>1
+	for exp2n != 0 {
+		n++
+		exp2n >>= 1
+	}
+
+	m.Axis = m.Axis[:0]
+	shape := make([]int, 0, n)
+	for i := 1; i <= n; i++ {
+		m.Axis = append(m.Axis, Axis{System: i, Braket: Ket})
+		shape = append(shape, 2)
+	}
+	for i := 1; i <= n; i++ {
+		m.Axis = append(m.Axis, Axis{System: i, Braket: Bra})
+		shape = append(shape, 2)
+	}
+	m.D = m.D.Reshape(shape...)
+
+	return m
+}
+
+func NewKet(basis ...any) *Dense {
+	if len(basis) == 0 || len(basis)%2 != 0 {
+		panic(fmt.Sprintf("len(basis) not a positive even number %d", len(basis)))
+	}
+
+	n := len(basis[1].(string))
+	ket := &Dense{Axis: make([]Axis, n)}
+	shape := make([]int, n)
+	for i := range n {
+		ket.Axis[i] = Axis{System: i + 1, Braket: Ket}
+		shape[i] = 2
+	}
+	ket.D = tensor.Zeros(shape...)
+
+	at := make([]int, n)
+	for i := 0; i < len(basis); i += 2 {
+		var c complex64
+		switch x := basis[i].(type) {
+		case int:
+			c = complex(float32(x), 0)
+		case float64:
+			c = complex(float32(x), 0)
+		case complex64:
+			c = x
+		case complex128:
+			c = complex64(x)
+		default:
+			panic(fmt.Sprintf("unknown coefficient type %T at %d", x, i))
+		}
+
+		bits := basis[i+1].(string)
+		if len(bits) != n {
+			panic(fmt.Sprintf("%q at %d has length %d, want %d", bits, i+1, len(bits), n))
+		}
+		for j := range n {
+			if bits[j] != '0' && bits[j] != '1' {
+				panic(fmt.Sprintf("%q at %d is not a bitstring", bits, i+1))
+			}
+			at[j] = int(bits[j] - '0')
+		}
+		ket.D.SetAt(at, ket.D.At(at...)+c)
+	}
+
+	norm := ket.D.FrobeniusNorm()
+	if norm == 0 {
+		panic("zero ket cannot be normalized")
+	}
+	return ket.Mul(complex(1/norm, 0))
 }
 
 func invPerm(p []int) []int {
